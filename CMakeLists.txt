@@ -4,9 +4,11 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 include(GNUInstallDirs)
-find_package(Qt6 REQUIRED COMPONENTS Core Network DBus)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(WAYLAND_CLIENT REQUIRED wayland-client)
+pkg_check_modules(SYSTEMD REQUIRED libsystemd)
+find_package(OpenSSL REQUIRED)
+find_package(nlohmann_json REQUIRED)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 set(WP /usr/share/wayland-protocols/staging)
 
@@ -25,22 +27,20 @@ foreach(p ${PROTOS})
     list(APPEND PROTO_SRCS ${CMAKE_BINARY_DIR}/${n}-protocol.c ${CMAKE_BINARY_DIR}/${n}-client-protocol.h)
 endforeach()
 
-add_library(huesync_core STATIC
-    src/config.cpp src/hue/hueclient.cpp src/hue/streamer.cpp
-    src/capture/wlcapture.cpp src/daemon/engine.cpp src/daemon/mediawatch.cpp ${PROTO_SRCS})
-target_include_directories(huesync_core PUBLIC src ${CMAKE_BINARY_DIR} ${WAYLAND_CLIENT_INCLUDE_DIRS})
-target_link_libraries(huesync_core PUBLIC Qt6::Core Qt6::Network Qt6::DBus ${WAYLAND_CLIENT_LIBRARIES})
-
-add_executable(huesyncd src/daemon/main.cpp src/daemon/dbus.h)
-target_link_libraries(huesyncd PRIVATE huesync_core)
+# ---- the daemon: no Qt, plain C++20 on sd-bus/sd-event, libwayland and OpenSSL
+add_executable(huesyncd
+    src/config.cpp src/hue/net.cpp src/hue/bridge.cpp src/capture/capture.cpp
+    src/daemon/engine.cpp src/daemon/media.cpp src/daemon/main.cpp ${PROTO_SRCS})
+target_include_directories(huesyncd PRIVATE src ${CMAKE_BINARY_DIR} ${WAYLAND_CLIENT_INCLUDE_DIRS} ${SYSTEMD_INCLUDE_DIRS})
+target_link_libraries(huesyncd PRIVATE ${WAYLAND_CLIENT_LIBRARIES} ${SYSTEMD_LIBRARIES} OpenSSL::SSL OpenSSL::Crypto nlohmann_json::nlohmann_json pthread)
 install(TARGETS huesyncd RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 add_executable(model-test tests/model-test.cpp)
 enable_testing()
 add_test(NAME model-equivalence COMMAND model-test)
 
-# ---- settings window (shared by the panel plugin and the stand-alone program)
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
+# ---- settings window (shared by the panel plugin and the stand-alone program); the only Qt part
+find_package(Qt6 REQUIRED COMPONENTS Core Network DBus Widgets)
 add_library(huesync_ui STATIC ui/settingswidget.cpp ui/settingswidget.h ui/lampmap.cpp ui/lampmap.h ui/daemonclient.h)
 target_include_directories(huesync_ui PUBLIC ui src)
 target_link_libraries(huesync_ui PUBLIC Qt6::Widgets Qt6::DBus Qt6::Network)

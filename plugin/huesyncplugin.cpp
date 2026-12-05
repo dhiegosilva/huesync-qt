@@ -43,6 +43,13 @@ void HueSyncPlugin::refresh() {
         m_state = d.property("State").toString();
         m_error = d.property("LastError").toString();
     }
+    render();
+}
+
+void HueSyncPlugin::render() {
+    const QString key = m_state + QLatin1Char('|') + m_error + QLatin1Char('|') + QString::number(panel() ? panel()->iconSize() : 0);
+    if (key == m_shownKey) return;
+    m_shownKey = key;
     m_button.setIcon(makeIcon(m_state));
     QString tip = QStringLiteral("Hue Sync: ") + (m_state == "streaming" ? tr("on") : m_state == "starting" ? tr("starting...") :
                   m_state == "error" ? tr("error") : tr("off"));

@@ -16,18 +16,23 @@ public:
     QWidget *widget() override { return &m_button; }
     Flags flags() const override { return PreferRightAlignment | HaveConfigDialog; }
     QDialog *configureDialog() override;
-    void realign() override { refresh(); }
-    void settingsChanged() override { refresh(); }
+    // The panel calls these on every layout pass. Changing the button's icon or tooltip triggers another
+    // layout pass, so they must only redraw when something really changed (and never query D-Bus),
+    // otherwise realign() -> setIcon() -> realign() spins the panel at 100 % CPU.
+    void realign() override { render(); }
+    void settingsChanged() override { render(); }
 
 private slots:
     void toggle();
-    void refresh();
+    void refresh();   // asks the daemon for its state, then render()
 
 private:
+    void render();
     QIcon makeIcon(const QString &state) const;
     QToolButton m_button;
     QDBusServiceWatcher m_watcher;
     QString m_state = QStringLiteral("idle"), m_error;
+    QString m_shownKey;   // state, error and icon size of what the button currently shows
 };
 
 class HueSyncPluginLibrary : public QObject, public ILXQtPanelPluginLibrary {

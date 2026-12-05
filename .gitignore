@@ -1,4 +1,5 @@
 build/
+build-new/
 spikes/capture/capture
 spikes/capture/*-client.h
 spikes/capture/*-protocol.c

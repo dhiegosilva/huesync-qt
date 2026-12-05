@@ -1,61 +1,68 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The sync engine: bridge session, capture loop (16 Hz analysis), model, 60 Hz DTLS output, plus everything the
-// settings window needs (areas and lamps, own zones, live colours, pairing, media gate).
+// The sync engine: bridge session, screen capture (16 Hz analysis), colour model, DTLS output (60 Hz while the
+// colours move, 10 Hz when the picture is still), media gate, pairing, and the facts the settings window needs.
+// Single threaded on the sd-event loop; everything that blocks runs on the Worker thread.
 #pragma once
-#include <QElapsedTimer>
-#include <QJsonObject>
-#include <QObject>
-#include <QTimer>
+#include <functional>
 #include <map>
-#include "../capture/wlcapture.h"
+#include <memory>
+#include <string>
+#include <vector>
+#include <systemd/sd-event.h>
+#include "../capture/capture.h"
 #include "../config.h"
-#include "../hue/hueclient.h"
-#include "../hue/streamer.h"
+#include "../hue/bridge.h"
+#include "../hue/net.h"
 #include "../model/huesync_model.h"
-#include "mediawatch.h"
+#include "media.h"
+#include "worker.h"
 
-class Engine : public QObject {
-    Q_OBJECT
+class Engine {
 public:
     // Waiting: switched on, but "only while a video or game plays" and nothing plays: lamps untouched
     enum class State { Idle, Waiting, Starting, Streaming, Stopping, Error };
-    explicit Engine(QObject *parent = nullptr);
-    ~Engine() override;
+    using Reply = std::function<void(const std::string &)>;
+
+    Engine(sd_event *ev, sd_bus *bus);
+    ~Engine();
+    std::function<void()> onStateChanged;
 
     State state() const { return m_state; }
-    QString stateName() const;
-    QString lastError() const { return m_error; }
+    std::string stateName() const;
+    const std::string &lastError() const { return m_error; }
     const Config &config() const { return m_cfg; }
-    QStringList areaNames(QString *err = nullptr);
-    QString infoJson(bool refresh);                 // bridge, areas with lamps and zones, settings, outputs
-    QString liveJson(bool withPicture);             // state, status line, fps, lamp colours, thumbnail, pairing
+    // true while the process has a reason to stay alive (otherwise the daemon exits after a quiet spell)
+    bool busy() const;
 
     void start();
     void stop();
     void toggle();
-    void setArea(const QString &name);
+    void setArea(const std::string &name);
     void setIntensity(double v);
     void setBrightness(double v);
-    void setOutput(const QString &name);
-    void setColorSpace(const QString &cs);
+    void setOutput(const std::string &name);
+    void setColorSpace(const std::string &cs);
     void setReferenceWhite(double nits);
     void setMediaOnly(bool on);
     void setAutoStart(bool on);
-    void setZones(const QString &areaId, const QString &json);   // "{}" = back to automatic zones
+    void setZones(const std::string &areaId, const std::string &json);   // "{}" = back to automatic zones
     void identify(int channelId);
-    void pair(const QString &bridgeIp);
+    void pair(const std::string &bridgeIp);
     void cancelPair();
     void forget();
-
-signals:
-    void stateChanged();
+    // bridge, areas with lamps and zones, settings, outputs (answered when the bridge has answered)
+    void requestInfo(bool refresh, Reply reply);
+    std::string liveJson(bool withPicture);   // state, status line, fps, lamp colours, thumbnail, pairing
+    void shutdown();                          // synchronous: stops streaming, restores the lamps, saves settings
 
 private:
-    void setState(State s, const QString &error = QString());
-    void fail(const QString &why);
+    struct Session;
+    void setState(State s, const std::string &error = {});
+    void fail(const std::string &why);
     void beginSession();
-    void onStreamerOpened();
-    void onStreamerFailed(const QString &why);
+    void resumeAfterDrop(uint64_t sid);
+    void installSession(Session &s);
+    void onStreamFailed(const std::string &why);
     void onFrame();
     void sendTick();
     void onMediaChanged(bool playing);
@@ -64,44 +71,59 @@ private:
     void saveLater();
     void rebuildZones();
     void onPairTick();
-    void refreshAreas(bool force);
-    QString statusLine() const;
-    static QStringList outputNames();
+    void armSend(uint64_t afterUs);
+    void startTimers();
+    void stopTimers();
+    std::string buildInfo(const Credentials &cred);
+    std::string statusLine() const;
+    static std::vector<std::string> outputNames();
 
+    sd_event *m_ev;
+    sd_bus *m_bus;
     Config m_cfg;
     State m_state = State::Idle;
-    QString m_error;
+    std::string m_error;
     bool m_wanted = false;
-    HueClient m_hue;
-    Streamer m_streamer;
+    uint64_t m_sid = 0;   // bumped whenever a running or pending session is abandoned: late answers are dropped
+
     WlCapture m_capture;
     MediaWatch m_media;
-    QTimer m_captureTimer, m_sendTimer, m_fpsTimer, m_saveTimer, m_pairTimer;
-    QElapsedTimer m_clock;
-    qint64 m_lastTickNs = 0;
+    std::unique_ptr<DtlsStream> m_stream;
+    sd_event_source *m_capTimer = nullptr, *m_sendTimer = nullptr, *m_saveTimer = nullptr, *m_pairTimer = nullptr,
+                    *m_captureIo = nullptr, *m_streamIo = nullptr, *m_workerIo = nullptr;
+
     AreaInfo m_area;
-    QByteArray m_appId;
-    QList<QJsonObject> m_snapshot;
+    std::string m_appId;
+    std::vector<json> m_snapshot;
     std::vector<hs::Channel> m_channels;
     std::map<int, hs::Rect> m_custom;
     hs::LabSmoother m_smoother;
     hs::BlackBarDetector m_bars;
     hs::Preset m_preset = hs::kPresets[1];
     bool m_haveFrame = false;
-    // live numbers for the settings window
+    int64_t m_t0Ms = 0, m_lastTickNs = 0;
+    uint8_t m_seq = 0;
+    std::string m_lastPayload;
+    int m_quietTicks = 0;
+    // numbers for the settings window
     int m_capCount = 0, m_sendCount = 0, m_capFps = 0, m_sendFps = 0, m_drops = 0;
-    QList<qint64> m_dropTimes;
+    int64_t m_statStartMs = 0;
+    std::vector<int64_t> m_dropTimes;
     std::vector<std::array<double, 4>> m_lastOut;
     hs::Rect m_contentFrac{0, 1, 0, 1};
     int m_identifyChannel = -1;
-    qint64 m_identifyUntilMs = 0;
-    QElapsedTimer m_uptime;
+    int64_t m_identifyUntilMs = 0;
     // bridge facts, cached
-    QList<AreaInfo> m_areas;
-    QString m_bridgeName, m_areaError;
-    QElapsedTimer m_areasAge;
-    bool m_haveAreas = false;
+    std::vector<AreaInfo> m_areas;
+    std::string m_bridgeName, m_areaError;
+    int64_t m_areasAtMs = 0;
+    bool m_haveAreas = false, m_infoFetching = false;
+    std::vector<Reply> m_infoWaiters;
     // pairing
-    QString m_pairState = QStringLiteral("idle"), m_pairError, m_pairIp;
-    QElapsedTimer m_pairClock;
+    std::string m_pairState = "idle", m_pairError, m_pairIp;
+    int64_t m_pairStartMs = 0;
+    bool m_pairBusy = false;
+
+    Bridge m_bridge;   // used on the worker thread only
+    Worker m_worker;   // keep last: its thread is joined first when the engine is destroyed
 };

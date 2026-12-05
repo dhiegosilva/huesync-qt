@@ -6,8 +6,8 @@ pkgdesc='Philips Hue screen sync for Wayland: daemon, settings window and LXQt p
 arch=(x86_64)
 url='https://github.com/dhiegosilva/huesync-qt'
 license=(GPL-3.0-or-later)
-depends=(qt6-base wayland lxqt-panel)
-makedepends=(cmake wayland-protocols)
+depends=(qt6-base wayland systemd-libs openssl lxqt-panel)
+makedepends=(cmake wayland-protocols nlohmann-json)
 optdepends=('avahi: "Find bridge" button (mDNS discovery)'
             'libpulse: pactl, for the "only while a video plays" check (PipeWire or PulseAudio)')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")

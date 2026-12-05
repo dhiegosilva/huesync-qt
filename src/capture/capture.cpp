@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "wlcapture.h"
-#include <QDebug>
+#include "capture.h"
+#include <cstring>
 #include <algorithm>
 #include <cmath>
 #include <sys/mman.h>
@@ -34,7 +34,7 @@ struct WlCallbacks {
     static void outDone(void *, wl_output *) {}
     static void outScale(void *, wl_output *, int32_t) {}
     static void outName(void *d, wl_output *o, const char *n) {
-        for (auto &x : static_cast<WlCapture *>(d)->m_outs) if (x.o == o) x.name = QString::fromUtf8(n);
+        for (auto &x : static_cast<WlCapture *>(d)->m_outs) if (x.o == o) x.name = std::string(n);
     }
     static void outDesc(void *, wl_output *, const char *) {}
     static constexpr wl_output_listener outL{outGeometry, outMode, outDone, outScale, outName, outDesc};
@@ -51,12 +51,12 @@ struct WlCallbacks {
     static void sDmaFmt(void *, ext_image_copy_capture_session_v1 *, uint32_t, wl_array *) {}
     static void sDone(void *d, ext_image_copy_capture_session_v1 *) {
         auto *s = static_cast<WlCapture *>(d);
-        if (!s->m_haveFmt) { s->fail(QStringLiteral("compositor offers no readable shm format")); return; }
+        if (!s->m_haveFmt) { s->fail(std::string("compositor offers no readable shm format")); return; }
         s->rebuildBuffer();
         s->m_sessionReady = true;
         s->m_haveFmt = false;   // the next constraints event announces its formats afresh
     }
-    static void sStopped(void *d, ext_image_copy_capture_session_v1 *) { static_cast<WlCapture *>(d)->fail(QStringLiteral("capture stopped by the compositor (output removed?)")); }
+    static void sStopped(void *d, ext_image_copy_capture_session_v1 *) { static_cast<WlCapture *>(d)->fail(std::string("capture stopped by the compositor (output removed?)")); }
     static constexpr ext_image_copy_capture_session_v1_listener sL{sSize, sShm, sDmaDev, sDmaFmt, sDone, sStopped};
     // frame
     static void fTransform(void *, ext_image_copy_capture_frame_v1 *, uint32_t) {}
@@ -67,21 +67,21 @@ struct WlCallbacks {
         ext_image_copy_capture_frame_v1_destroy(f);
         s->m_frame = nullptr; s->m_inFlight = false; s->m_failures = 0;
         s->convert();
-        emit s->frameReady();
+        if (s->onFrame) s->onFrame();
     }
     static void fFailed(void *d, ext_image_copy_capture_frame_v1 *f, uint32_t reason) {
         auto *s = static_cast<WlCapture *>(d);
         ext_image_copy_capture_frame_v1_destroy(f);
         s->m_frame = nullptr; s->m_inFlight = false;
         if (reason == EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED || ++s->m_failures > 30)
-            s->fail(QStringLiteral("screen capture keeps failing (reason %1)").arg(reason));
+            s->fail("screen capture keeps failing (reason " + std::to_string(reason) + ")");
         // buffer_constraints: a new constraints/done round follows, the next requestFrame() uses it
     }
     static constexpr ext_image_copy_capture_frame_v1_listener fL{fTransform, fDamage, fTime, fReady, fFailed};
     static constexpr wl_registry_listener rL{WlCapture::registryGlobal, [](void *, wl_registry *, uint32_t) {}};
 };
 
-WlCapture::WlCapture(QObject *parent) : QObject(parent) {
+WlCapture::WlCapture() {
     m_pqLut.resize(1024);
     m_srgbLut.resize(4097);
     for (int i = 0; i <= 4096; ++i) m_srgbLut[i] = uint8_t(hs::linearToSrgb(i / 4096.0, true));
@@ -91,63 +91,63 @@ WlCapture::~WlCapture() { cleanup(); }
 
 void WlCapture::registryGlobal(void *d, wl_registry *r, uint32_t id, const char *iface, uint32_t ver) {
     auto *s = static_cast<WlCapture *>(d);
-    const QLatin1String i(iface);
-    if (i == QLatin1String("wl_shm")) s->m_shm = static_cast<wl_shm *>(wl_registry_bind(r, id, &wl_shm_interface, 1));
-    else if (i == QLatin1String("wl_output") && ver >= 4) {
+    const std::string_view i(iface);
+    if (i == "wl_shm") s->m_shm = static_cast<wl_shm *>(wl_registry_bind(r, id, &wl_shm_interface, 1));
+    else if (i == "wl_output" && ver >= 4) {
         auto *o = static_cast<wl_output *>(wl_registry_bind(r, id, &wl_output_interface, 4));
-        s->m_outs.push_back({o, QString()});
+        s->m_outs.push_back({o, std::string()});
         wl_output_add_listener(o, &WlCallbacks::outL, s);
-    } else if (i == QLatin1String(ext_output_image_capture_source_manager_v1_interface.name))
+    } else if (i == ext_output_image_capture_source_manager_v1_interface.name)
         s->m_srcMgr = static_cast<ext_output_image_capture_source_manager_v1 *>(
             wl_registry_bind(r, id, &ext_output_image_capture_source_manager_v1_interface, 1));
-    else if (i == QLatin1String(ext_image_copy_capture_manager_v1_interface.name))
+    else if (i == ext_image_copy_capture_manager_v1_interface.name)
         s->m_capMgr = static_cast<ext_image_copy_capture_manager_v1 *>(
             wl_registry_bind(r, id, &ext_image_copy_capture_manager_v1_interface, 1));
 }
 
-bool WlCapture::start(const QString &outputName, const QString &colorSpace, double referenceWhite, QString *err) {
+bool WlCapture::start(const std::string &outputName, const std::string &colorSpace, double referenceWhite, std::string *err) {
     cleanup();
     m_colorSpaceCfg = colorSpace;
     m_refWhite = referenceWhite;
     m_dp = wl_display_connect(nullptr);
-    if (!m_dp) { if (err) *err = QStringLiteral("cannot connect to the Wayland compositor"); return false; }
+    if (!m_dp) { if (err) *err = std::string("cannot connect to the Wayland compositor"); return false; }
     m_reg = wl_display_get_registry(m_dp);
     wl_registry_add_listener(m_reg, &WlCallbacks::rL, this);
     wl_display_roundtrip(m_dp);
     wl_display_roundtrip(m_dp);   // wl_output names arrive after binding
     if (!m_shm || !m_srcMgr || !m_capMgr) {
-        if (err) *err = QStringLiteral("the compositor does not support ext-image-copy-capture-v1");
+        if (err) *err = std::string("the compositor does not support ext-image-copy-capture-v1");
         cleanup();
         return false;
     }
     wl_output *out = nullptr;
     for (const auto &o : m_outs) {
-        if (!outputName.isEmpty() && o.name == outputName) { out = o.o; m_outName = o.name; break; }
+        if (!outputName.empty() && o.name == outputName) { out = o.o; m_outName = o.name; break; }
     }
-    if (!out && outputName.isEmpty())   // default: first output that is not the built-in panel
-        for (const auto &o : m_outs) if (!o.name.startsWith(QLatin1String("eDP"))) { out = o.o; m_outName = o.name; break; }
-    if (!out && !m_outs.empty() && outputName.isEmpty()) { out = m_outs[0].o; m_outName = m_outs[0].name; }
+    if (!out && outputName.empty())   // default: first output that is not the built-in panel
+        for (const auto &o : m_outs) if (!o.name.rfind("eDP", 0) == 0) { out = o.o; m_outName = o.name; break; }
+    if (!out && !m_outs.empty() && outputName.empty()) { out = m_outs[0].o; m_outName = m_outs[0].name; }
     if (!out) {
-        if (err) *err = QStringLiteral("output '%1' not found").arg(outputName);
+        if (err) *err = "output '" + outputName + "' not found";
         cleanup();
         return false;
     }
     auto *src = ext_output_image_capture_source_manager_v1_create_source(m_srcMgr, out);
     m_session = ext_image_copy_capture_manager_v1_create_session(m_capMgr, reinterpret_cast<ext_image_capture_source_v1 *>(src), 0);
     ext_image_copy_capture_session_v1_add_listener(m_session, &WlCallbacks::sL, this);
-    while (!m_sessionReady && m_dp) { if (wl_display_dispatch(m_dp) < 0) { if (err) *err = QStringLiteral("Wayland connection lost"); cleanup(); return false; } }
-    if (!m_dp) { if (err) *err = QStringLiteral("capture setup failed"); return false; }
+    while (!m_sessionReady && m_dp) { if (wl_display_dispatch(m_dp) < 0) { if (err) *err = std::string("Wayland connection lost"); cleanup(); return false; } }
+    if (!m_dp) { if (err) *err = std::string("capture setup failed"); return false; }
     m_stopped = false;
-    m_notifier = new QSocketNotifier(wl_display_get_fd(m_dp), QSocketNotifier::Read, this);
-    connect(m_notifier, &QSocketNotifier::activated, this, &WlCapture::onReadable);
     return true;
 }
 
-void WlCapture::onReadable() {
+int WlCapture::fd() const { return m_dp ? wl_display_get_fd(m_dp) : -1; }
+
+void WlCapture::dispatch() {
     if (!m_dp) return;
     while (wl_display_prepare_read(m_dp) != 0) wl_display_dispatch_pending(m_dp);
     wl_display_flush(m_dp);
-    if (wl_display_read_events(m_dp) < 0) { fail(QStringLiteral("Wayland connection lost")); return; }
+    if (wl_display_read_events(m_dp) < 0) { fail(std::string("Wayland connection lost")); return; }
     wl_display_dispatch_pending(m_dp);
 }
 
@@ -158,12 +158,12 @@ void WlCapture::rebuildBuffer() {
     const size_t stride = size_t(m_bw) * 4;
     m_mapSize = stride * m_bh;
     m_fd = memfd_create("huesync-capture", 0);
-    if (m_fd < 0 || ftruncate(m_fd, off_t(m_mapSize)) < 0) { fail(QStringLiteral("cannot allocate the capture buffer")); return; }
+    if (m_fd < 0 || ftruncate(m_fd, off_t(m_mapSize)) < 0) { fail(std::string("cannot allocate the capture buffer")); return; }
     m_map = mmap(nullptr, m_mapSize, PROT_READ | PROT_WRITE, MAP_SHARED, m_fd, 0);
     wl_shm_pool *pool = wl_shm_create_pool(m_shm, m_fd, int32_t(m_mapSize));
     m_buf = wl_shm_pool_create_buffer(pool, 0, int32_t(m_bw), int32_t(m_bh), int32_t(stride), m_fmt);
     wl_shm_pool_destroy(pool);
-    m_pq = m_colorSpaceCfg == QLatin1String("pq") || (m_colorSpaceCfg == QLatin1String("auto") && is10(m_fmt));
+    m_pq = m_colorSpaceCfg == "pq" || (m_colorSpaceCfg == "auto" && is10(m_fmt));
     if (m_pq)
         for (int c = 0; c < 1024; ++c) m_pqLut[c] = float(pqToNits(c / 1023.0) / m_refWhite);
 }
@@ -218,16 +218,15 @@ void WlCapture::convert() {
     }
 }
 
-void WlCapture::fail(const QString &why) {
+void WlCapture::fail(const std::string &why) {
     if (m_stopped) return;
     m_stopped = true;
-    emit failed(why);
+    if (onFailed) onFailed(why);
 }
 
 void WlCapture::stop() { m_stopped = true; cleanup(); }
 
 void WlCapture::cleanup() {
-    delete m_notifier; m_notifier = nullptr;
     if (m_frame) { ext_image_copy_capture_frame_v1_destroy(m_frame); m_frame = nullptr; }
     if (m_session) { ext_image_copy_capture_session_v1_destroy(m_session); m_session = nullptr; }
     if (m_buf) { wl_buffer_destroy(m_buf); m_buf = nullptr; }

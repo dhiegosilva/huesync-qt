@@ -31,12 +31,15 @@ screen it follows.*
 
 | Program | Role |
 |---|---|
-| `huesyncd` | the daemon: capture, colour model, streaming, Hue REST. D-Bus activated, name `org.huesync.Daemon` on the session bus |
-| `huesync-settings` | the settings window, a pure D-Bus client |
+| `huesyncd` | the daemon: capture, colour model, streaming, Hue REST. Plain C++20 on sd-bus/sd-event, libwayland and OpenSSL, no Qt. D-Bus activated (`org.huesync.Daemon` on the session bus) |
+| `huesync-settings` | the settings window (Qt Widgets), a pure D-Bus client, only running while it is open |
 | `libhuesync.so` | the LXQt panel plugin: a button plus the same settings window |
 
-The panel button and the settings window only talk to the daemon over D-Bus. They need nothing
-else of the Hue stack. Details are in [DESIGN.md](DESIGN.md).
+**Light on resources by design.** Nothing runs while the sync is off: the daemon starts when you click
+and exits by itself 30 seconds after the sync stopped (0 wakeups while it waits). While syncing it
+sends at 60 Hz only when the colours move and a 10 Hz heartbeat when the picture is still. The "only
+while a video plays" option listens for MPRIS and PipeWire events instead of polling. The panel button
+and the settings window only talk to the daemon over D-Bus. Details are in [DESIGN.md](DESIGN.md).
 
 ## Requirements
 
@@ -44,7 +47,8 @@ else of the Hue stack. Details are in [DESIGN.md](DESIGN.md).
   compositors that implement the protocol should work, but have not been tried. GNOME's Mutter does
   not implement it, so GNOME is not supported.
 - A Hue Bridge (v2) on the same network, and at least one **Entertainment area** set up in the Hue app.
-- Qt 6 (Core, Network with the OpenSSL DTLS backend, DBus, Widgets), `wayland`, `lxqt-panel` (for its
+- For the daemon: `wayland`, `systemd` (libsystemd), `openssl` (build: `nlohmann-json`, `wayland-protocols`).
+  For the settings window and the panel plugin: Qt 6 (Core, Network, DBus, Widgets) and `lxqt-panel` (its
   plugin headers).
 - Optional: `avahi` (the "Find bridge" button), `pactl` from `libpulse` (media check on PipeWire or PulseAudio).
 
@@ -78,8 +82,10 @@ a Hue bridge with several lamps, SDR and HDR output. Please report what works an
 
 Known limits:
 
-- **The bridge's TLS certificate is not verified.** The bridge uses a certificate signed by Signify's
-  private CA. Pinning that CA is planned. Use this only on a network you trust.
+- **The bridge's TLS certificate is pinned, not checked against a CA.** The bridge uses a certificate signed
+  by Signify's private CA. The daemon remembers the bridge's public key the first time it talks to it
+  (pairing) and refuses a different one later. If you replace the bridge or it gets a new key, use
+  "Forget" and pair again. The very first contact is trusted blindly, so pair on a network you trust.
 - **HDR:** the tone mapping assumes a reference white of 203 nits (adjustable in the settings). Colours
   on HDR screens are plausible but not calibrated.
 - The settings window has no keyboard-only zone editing yet.
