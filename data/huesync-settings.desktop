@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Hue Sync
+Comment=Philips Hue screen sync: settings
+Exec=huesync-settings
+Icon=video-display
+Categories=AudioVideo;Video;Settings;

@@ -1,0 +1,30 @@
+# Maintainer: <your name> <your e-mail>
+pkgname=huesync-qt
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Philips Hue screen sync for Wayland: daemon, settings window and LXQt panel plugin'
+arch=(x86_64)
+url='https://github.com/OWNER/huesync-qt'   # TODO: set after publishing
+license=(GPL-3.0-or-later)
+depends=(qt6-base wayland lxqt-panel)
+makedepends=(cmake wayland-protocols)
+optdepends=('avahi: "Find bridge" button (mDNS discovery)'
+            'libpulse: pactl, for the "only while a video plays" check (PipeWire or PulseAudio)')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')   # TODO: updpkgsums after tagging v$pkgver
+
+build() {
+  cmake -S "$pkgname-$pkgver" -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+check() {
+  ctest --test-dir build --output-on-failure
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 "$pkgname-$pkgver/LICENSE" -t "$pkgdir/usr/share/licenses/$pkgname"
+}

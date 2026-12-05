@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Service
+ServiceTypes=LXQtPanel/Plugin
+Icon=video-display
+Name=Hue Sync
+Comment=Philips Hue screen sync: one click switches the lamps to follow the screen
