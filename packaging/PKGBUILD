@@ -1,10 +1,10 @@
-# Maintainer: <your name> <your e-mail>
+# Maintainer: Dhiego (dhiegosilva on GitHub)
 pkgname=huesync-qt
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Philips Hue screen sync for Wayland: daemon, settings window and LXQt panel plugin'
 arch=(x86_64)
-url='https://github.com/OWNER/huesync-qt'   # TODO: set after publishing
+url='https://github.com/dhiegosilva/huesync-qt'
 license=(GPL-3.0-or-later)
 depends=(qt6-base wayland lxqt-panel)
 makedepends=(cmake wayland-protocols)
